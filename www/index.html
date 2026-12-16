@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font-family:sans-serif;background:#111;color:#fff;padding:14px}
+input,button{padding:12px;margin:5px 0;width:100%;box-sizing:border-box;font-size:16px}
+#status{color:#8f8;margin:8px 0}
+</style>
+</head>
+<body>
+<h2>Mine</h2>
+<input id="server" placeholder="wss://your-link.trycloudflare.com">
+<button onclick="connect()">Connect</button>
+<input id="song" placeholder="Direct audio link (mp3)">
+<button onclick="play()">Play for both</button>
+<button onclick="pause()">Pause for both</button>
+<button onclick="shareLocation()">Share my location</button>
+<div id="status">Not connected</div>
+<audio id="a"></audio>
+<script>
+let ws;
+const a = document.getElementById('a');
+const st = (t) => document.getElementById('status').textContent = t;
+
+function connect(){
+  ws = new WebSocket(document.getElementById('server').value);
+  ws.onopen = () => { st('Connected'); askNotifications(); };
+  ws.onclose = () => st('Disconnected');
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'state') apply(m.state);
+  };
+}
+
+function apply(s){
+  if (s.url && a.src !== s.url) a.src = s.url;
+  const drift = s.playing ? (Date.now() - s.at) / 1000 : 0;
+  a.currentTime = s.time + drift;
+  if (s.playing) { a.play(); startBackground(); } else a.pause();
+}
+
+function send(playing){
+  ws.send(JSON.stringify({type:'state',state:{
+    url: document.getElementById('song').value || a.src,
+    playing, time: a.currentTime || 0 }}));
+}
+function play(){ send(true); }
+function pause(){ send(false); }
+
+async function askNotifications(){
+  const LN = window.Capacitor?.Plugins?.LocalNotifications;
+  if (LN) await LN.requestPermissions();
+}
+
+async function startBackground(){
+  const FS = window.Capacitor?.Plugins?.ForegroundService;
+  if (FS) {
+    await FS.startForegroundService({
+      id: 1, title: 'Mine', body: 'Playing', smallIcon: 'ic_launcher'
+    });
+  }
+}
+
+async function shareLocation(){
+  const Geo = window.Capacitor?.Plugins?.Geolocation;
+  try {
+    await Geo.requestPermissions();
+    const pos = await Geo.getCurrentPosition();
+    ws.send(JSON.stringify({type:'location',
+      lat: pos.coords.latitude, lon: pos.coords.longitude}));
+    st('Location shared');
+  } catch (e) {
+    st('Location permission denied');
+  }
+}
+</script>
+</body>
+</html>
