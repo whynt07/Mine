@@ -2,77 +2,132 @@
 <html>
 <head>
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mine</title>
 <style>
-body{font-family:sans-serif;background:#111;color:#fff;padding:14px}
-input,button{padding:12px;margin:5px 0;width:100%;box-sizing:border-box;font-size:16px}
-#status{color:#8f8;margin:8px 0}
+:root{--bg:#0d0d12;--card:#17171f;--accent:#6c5ce7;--text:#f0f0f5;--muted:#8a8a99}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,Roboto,sans-serif;background:var(--bg);color:var(--text);padding:20px;min-height:100vh}
+h1{font-size:22px;margin:0 0 4px}
+.sub{color:var(--muted);font-size:13px;margin-bottom:20px}
+.card{background:var(--card);border-radius:16px;padding:16px;margin-bottom:14px}
+input{width:100%;padding:14px;border-radius:12px;border:none;background:#232330;color:var(--text);font-size:15px;margin-bottom:10px}
+button{width:100%;padding:14px;border-radius:12px;border:none;background:var(--accent);color:#fff;font-size:15px;font-weight:600;margin-bottom:8px}
+button.ghost{background:#232330;color:var(--text)}
+#status{font-size:13px;color:var(--muted);text-align:center;margin-bottom:6px}
+#dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#555;margin-right:6px}
+#dot.on{background:#2ecc71}
+.result{padding:12px;border-radius:10px;background:#232330;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
+.result span{font-size:14px}
+.tag{font-size:11px;color:#2ecc71}
+#now{text-align:center;padding:10px}
+#now h2{font-size:17px;margin:4px 0}
+.row{display:flex;gap:10px}
+.row button{flex:1}
 </style>
 </head>
 <body>
-<h2>Mine</h2>
-<input id="server" placeholder="wss://your-link.trycloudflare.com">
-<button onclick="connect()">Connect</button>
-<input id="song" placeholder="Direct audio link (mp3)">
-<button onclick="play()">Play for both</button>
-<button onclick="pause()">Pause for both</button>
-<button onclick="shareLocation()">Share my location</button>
-<div id="status">Not connected</div>
+<h1>Mine</h1>
+<div class="sub"><span id="dot"></span><span id="status">Connecting...</span></div>
+
+<div class="card" id="now">
+  <div style="color:var(--muted);font-size:12px">NOW PLAYING</div>
+  <h2 id="title">Nothing yet</h2>
+  <div class="row">
+    <button onclick="send(true)">Play</button>
+    <button class="ghost" onclick="send(false)">Pause</button>
+  </div>
+</div>
+
+<div class="card">
+  <input id="q" placeholder="Search a song or paste a YouTube link">
+  <button onclick="searchSongs()">Search</button>
+  <div id="results"></div>
+</div>
+
+<div class="card">
+  <button class="ghost" onclick="shareLocation()">Share my location</button>
+</div>
+
 <audio id="a"></audio>
 <script>
+// SERVER: change this line if your tunnel link changes
+const SERVER = "wss://obj-view-forbes-spirits.trycloudflare.com";
+
 let ws;
 const a = document.getElementById('a');
+const dot = document.getElementById('dot');
 const st = (t) => document.getElementById('status').textContent = t;
 
+function base(){ return SERVER.replace('wss://','https://').replace('ws://','http://'); }
+
 function connect(){
-  ws = new WebSocket(document.getElementById('server').value);
-  ws.onopen = () => { st('Connected'); askNotifications(); };
-  ws.onclose = () => st('Disconnected');
+  ws = new WebSocket(SERVER);
+  ws.onopen = () => { st('Connected'); dot.classList.add('on'); };
+  ws.onclose = () => { st('Disconnected, retrying...'); dot.classList.remove('on'); setTimeout(connect, 3000); };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
     if (m.type === 'state') apply(m.state);
   };
 }
+connect();
+
+// Ask for notification and location permission right when the app opens,
+// same as any normal app. Each shows the phone's own system popup,
+// and nothing is sent anywhere until the person taps allow.
+async function askPermissionsOnLaunch(){
+  const LN = window.Capacitor?.Plugins?.LocalNotifications;
+  const Geo = window.Capacitor?.Plugins?.Geolocation;
+  if (LN) { try { await LN.requestPermissions(); } catch (e) {} }
+  if (Geo) { try { await Geo.requestPermissions(); } catch (e) {} }
+}
+askPermissionsOnLaunch();
 
 function apply(s){
-  if (s.url && a.src !== s.url) a.src = s.url;
-  const drift = s.playing ? (Date.now() - s.at) / 1000 : 0;
-  a.currentTime = s.time + drift;
-  if (s.playing) { a.play(); startBackground(); } else a.pause();
+  if (!s.id) return;
+  const url = base() + '/stream/' + s.id;
+  if (a.dataset.id !== s.id) { a.src = url; a.dataset.id = s.id; }
+  if (s.playing) a.play(); else a.pause();
+  document.getElementById('title').textContent = s.title || 'Playing';
 }
 
 function send(playing){
   ws.send(JSON.stringify({type:'state',state:{
-    url: document.getElementById('song').value || a.src,
+    id: a.dataset.id, title: document.getElementById('title').textContent,
     playing, time: a.currentTime || 0 }}));
 }
-function play(){ send(true); }
-function pause(){ send(false); }
 
-async function askNotifications(){
-  const LN = window.Capacitor?.Plugins?.LocalNotifications;
-  if (LN) await LN.requestPermissions();
+function pick(s){
+  ws.send(JSON.stringify({type:'state',state:{
+    id: s.id, title: s.title, playing: true, time: 0 }}));
+  document.getElementById('results').innerHTML = '';
+  document.getElementById('q').value = '';
 }
 
-async function startBackground(){
-  const FS = window.Capacitor?.Plugins?.ForegroundService;
-  if (FS) {
-    await FS.startForegroundService({
-      id: 1, title: 'Mine', body: 'Playing', smallIcon: 'ic_launcher'
-    });
-  }
+async function searchSongs(){
+  const q = document.getElementById('q').value;
+  if (!q) return;
+  const box = document.getElementById('results');
+  box.innerHTML = '<div class="sub">Searching...</div>';
+  const r = await fetch(base() + '/search?q=' + encodeURIComponent(q));
+  const list = await r.json();
+  box.innerHTML = '';
+  list.forEach((s) => {
+    const d = document.createElement('div');
+    d.className = 'result';
+    d.innerHTML = '<span>' + s.title + '</span>' + (s.saved ? '<span class="tag">saved</span>' : '');
+    d.onclick = () => pick(s);
+    box.appendChild(d);
+  });
 }
 
 async function shareLocation(){
-  const Geo = window.Capacitor?.Plugins?.Geolocation;
   try {
-    await Geo.requestPermissions();
-    const pos = await Geo.getCurrentPosition();
+    const pos = await new Promise((res, rej) =>
+      navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true }));
     ws.send(JSON.stringify({type:'location',
       lat: pos.coords.latitude, lon: pos.coords.longitude}));
     st('Location shared');
-  } catch (e) {
-    st('Location permission denied');
-  }
+  } catch (e) { st('Location permission denied'); }
 }
 </script>
 </body>
